@@ -1,0 +1,32 @@
+.DS_Store
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+
+# User-owned game, capture, identity, and key material
+*.pk8
+*.pcap
+*.pcapng
+*.nsp
+*.xci
+*.nca
+*.keys
+prod.keys
+title.keys
+firmware/
+captures/
+private/
+trade-config.json
+trade-config.local.json
+.env
+.env.*
+!.env.example
+
+# Reverse-engineering workspaces and generated output
+work/
+*.gpr
+*.rep/
+dist/
+build/
+*.egg-info/

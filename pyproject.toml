@@ -1,0 +1,27 @@
+[project]
+name = "nxldn-lab"
+version = "0.1.0"
+description = "Nintendo Switch LDN and Pokémon Sword/Shield LAN protocol research tools"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.13"
+dependencies = [
+    "cryptography>=50.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/andyjusa/nxldn-lab"
+Issues = "https://github.com/andyjusa/nxldn-lab/issues"
+
+[project.scripts]
+nxldn = "nxldn_lab.cli:main"
+sword-link = "nxldn_lab.sword_client:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
