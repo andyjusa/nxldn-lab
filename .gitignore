@@ -33,3 +33,6 @@ build/
 
 # Discontinued local Rust rewrite; never publish it as the LDN implementation.
 /rust/
+
+# One-off local frame-injection diagnostic; not part of the public host path.
+/scripts/router_inject.py
