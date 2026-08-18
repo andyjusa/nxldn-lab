@@ -103,6 +103,8 @@ Ethernet administration and this lifecycle:
 `tomodachi-link host --prod-keys /absolute/path/to/prod.keys` automates this
 lifecycle. It uses legacy SCP mode because the tested Dropbear image has no
 SFTP server, but the SSH target and remote destination are validated/fixed.
+It also stops the GL.iNet repeater before `wifi down` and restarts it during
+cleanup; leaving the repeater active was observed to reboot this firmware.
 `--duration N` sends the stop input automatically for smoke testing.
 
 The OpenWrt 22.03 test runtime uses Python 3.10, Trio 0.22,

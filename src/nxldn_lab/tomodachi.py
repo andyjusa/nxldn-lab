@@ -47,6 +47,46 @@ mv {REMOTE_KEY_UPLOAD} {REMOTE_KEY_PATH}
 """.lstrip()
 
 
+_PREPARE_PUBLIC_HOST_RUNTIME = rf"""
+set -eu
+host_root={PUBLIC_HOST_ROOT!r}
+test -d "$host_root/ldn" || {{ echo 'public LDN package is missing from USB storage' >&2; exit 1; }}
+test -d "$host_root/netlink" || {{ echo 'public python-netlink package is missing from USB storage' >&2; exit 1; }}
+command -v opkg >/dev/null 2>&1 || {{ echo 'this tested runtime installer requires opkg' >&2; exit 1; }}
+
+updated=0
+update_packages() {{
+    if [ "$updated" -eq 0 ]; then
+        waited=0
+        until ip route | grep -q '^default ' && ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1; do
+            waited=$((waited + 1))
+            if [ "$waited" -ge 12 ]; then
+                echo 'router uplink did not become ready within 60 seconds' >&2
+                exit 1
+            fi
+            sleep 5
+        done
+        opkg update
+        updated=1
+    fi
+}}
+if [ ! -c /dev/net/tun ]; then
+    update_packages
+    opkg install kmod-tun
+fi
+if [ ! -x /tmp/usr/bin/python3 ]; then
+    update_packages
+    opkg install --dest ram python3 python3-trio python3-cryptodome
+fi
+
+export PATH="/tmp/usr/bin:$PATH"
+export LD_LIBRARY_PATH="/tmp/usr/lib:/usr/lib:/lib"
+export PYTHONPATH="/tmp/usr/lib/python3.10/site-packages:/tmp/usr/lib/python3.10:$host_root"
+/tmp/usr/bin/python3 -c 'import Crypto, netlink, trio, ldn'
+echo 'Public LDN RAM runtime is ready.'
+""".lstrip()
+
+
 _RUN_PUBLIC_HOST = rf"""
 set -eu
 channel="$1"
@@ -54,9 +94,13 @@ phy="$2"
 duration="$3"
 host_root={PUBLIC_HOST_ROOT!r}
 key_path={REMOTE_KEY_PATH!r}
+repeater_stopped=0
 
 cleanup() {{
     wifi up >/dev/null 2>&1 || true
+    if [ "$repeater_stopped" -eq 1 ]; then
+        /etc/init.d/repeater restart >/dev/null 2>&1 || true
+    fi
     rm -f {REMOTE_KEY_UPLOAD} "$key_path"
     rmdir {REMOTE_KEY_DIR} 2>/dev/null || true
 }}
@@ -72,6 +116,11 @@ test -d "$host_root/netlink" || {{ echo 'public python-netlink package is missin
 test -x /tmp/usr/bin/python3 || {{ echo 'RAM Python runtime is missing; reinstall it after the router reboot' >&2; exit 1; }}
 test -c /dev/net/tun || {{ echo '/dev/net/tun is unavailable' >&2; exit 1; }}
 
+if [ -x /etc/init.d/repeater ]; then
+    /etc/init.d/repeater stop
+    repeater_stopped=1
+    sleep 3
+fi
 wifi down >/dev/null 2>&1 || true
 waited=0
 while iw dev wlan0 info >/dev/null 2>&1; do
@@ -301,6 +350,17 @@ def capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def prepare_runtime(args: argparse.Namespace) -> int:
+    router_args = argparse.Namespace(
+        target=args.target,
+        port=args.port,
+        connect_timeout=args.connect_timeout,
+        identity=args.identity,
+    )
+    openwrt._ssh(router_args, _PREPARE_PUBLIC_HOST_RUNTIME)
+    return 0
+
+
 def host(args: argparse.Namespace) -> int:
     prod_keys = args.prod_keys.expanduser().resolve()
     load_prod_keys(prod_keys)
@@ -397,6 +457,16 @@ def _parser() -> argparse.ArgumentParser:
     capture_parser.add_argument("--hop", action="store_true", help="scan all 2.4 GHz channels during discovery")
     capture_parser.add_argument("--duration", type=openwrt._duration, default=90)
     capture_parser.set_defaults(handler=capture)
+
+    runtime_parser = subparsers.add_parser(
+        "prepare-runtime",
+        help="install the public host's volatile Python dependencies to router RAM",
+    )
+    runtime_parser.add_argument("--target", type=openwrt._target, default="root@192.168.8.1")
+    runtime_parser.add_argument("--port", type=openwrt._positive_int, default=22)
+    runtime_parser.add_argument("--connect-timeout", type=openwrt._positive_int, default=5)
+    runtime_parser.add_argument("--identity", type=Path, default=Path("private/router_id_ed25519"))
+    runtime_parser.set_defaults(handler=prepare_runtime)
 
     host_parser = subparsers.add_parser("host", help="run the patched public LDN host on OpenWrt")
     host_parser.add_argument("--prod-keys", type=Path, required=True)

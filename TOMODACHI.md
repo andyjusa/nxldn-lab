@@ -72,15 +72,21 @@ packages installed with `opkg --dest ram` must be reinstalled after a reboot.
 Run the staged public host with:
 
 ```sh
+uv run tomodachi-link prepare-runtime
 uv run tomodachi-link host --prod-keys /absolute/path/to/prod.keys
 ```
+
+`prepare-runtime` is idempotent and is required again after each reboot because
+the OpenWrt Python, Trio, and PyCryptodome packages intentionally live in RAM.
 
 Keep the Switch on the local-sharing search screen while
 `Network running. Press Enter to stop.` is visible. Press Enter after the
 association/transfer test. For a startup-only check, add `--duration 60`.
 The wrapper validates the local key file, uploads it to a mode-0600 RAM path,
 runs the public host, removes both partial and committed key copies on every
-handled exit, and restores the router AP.
+handled exit, and restores the router AP. On GL.iNet firmware it stops the
+repeater service before `wifi down` and restarts it afterward; calling
+`wifi down` while that service is active was observed to reboot the router.
 
 No custom Rust port is used. A future Rust binary must come from a separately
 identified public implementation and pass the same RF, association, transfer,

@@ -15,6 +15,7 @@ from nxldn_lab.tomodachi import (
     REMOTE_KEY_UPLOAD,
     _COMMIT_HOST_KEY,
     _PREPARE_HOST_KEY,
+    _PREPARE_PUBLIC_HOST_RUNTIME,
     _RUN_PUBLIC_HOST,
     _host_duration,
     CltpDecoder,
@@ -26,6 +27,7 @@ from nxldn_lab.tomodachi import (
     write_raw_80211_pcap,
     inspect_capture,
     host,
+    prepare_runtime,
 )
 from nxldn_lab.crypto import derive_ldn_advertise_key
 from nxldn_lab.cli import _payloads_from_pcap
@@ -110,7 +112,10 @@ def test_public_host_duration_bounds() -> None:
         _host_duration("3601")
 
 
-@pytest.mark.parametrize("script", [_PREPARE_HOST_KEY, _COMMIT_HOST_KEY, _RUN_PUBLIC_HOST])
+@pytest.mark.parametrize(
+    "script",
+    [_PREPARE_HOST_KEY, _COMMIT_HOST_KEY, _PREPARE_PUBLIC_HOST_RUNTIME, _RUN_PUBLIC_HOST],
+)
 def test_public_host_remote_scripts_have_valid_posix_shell_syntax(script: str) -> None:
     subprocess.run(["sh", "-n"], input=script.encode(), check=True)
 
@@ -122,8 +127,36 @@ def test_public_host_uses_upstream_and_cleans_sensitive_state() -> None:
     assert "examples/host.py" in _RUN_PUBLIC_HOST
     assert "wifi down" in _RUN_PUBLIC_HOST
     assert "wifi up" in _RUN_PUBLIC_HOST
+    assert _RUN_PUBLIC_HOST.index("/etc/init.d/repeater stop") < _RUN_PUBLIC_HOST.index("wifi down")
+    assert _RUN_PUBLIC_HOST.index("wifi up") < _RUN_PUBLIC_HOST.index("/etc/init.d/repeater restart")
     assert f'rm -f {REMOTE_KEY_UPLOAD} "$key_path"' in _RUN_PUBLIC_HOST
     assert "NXLDN_PROD_KEYS" in _RUN_PUBLIC_HOST
+
+
+def test_prepare_runtime_parser_defaults() -> None:
+    args = _parser().parse_args(["prepare-runtime"])
+    assert args.target == "root@192.168.8.1"
+    assert args.identity == Path("private/router_id_ed25519")
+
+
+def test_prepare_runtime_uses_ram_destination_and_public_imports() -> None:
+    assert "opkg install --dest ram" in _PREPARE_PUBLIC_HOST_RUNTIME
+    assert "python3-trio" in _PREPARE_PUBLIC_HOST_RUNTIME
+    assert "python3-cryptodome" in _PREPARE_PUBLIC_HOST_RUNTIME
+    assert "import Crypto, netlink, trio, ldn" in _PREPARE_PUBLIC_HOST_RUNTIME
+    assert "router uplink did not become ready within 60 seconds" in _PREPARE_PUBLIC_HOST_RUNTIME
+    assert _PREPARE_PUBLIC_HOST_RUNTIME.count("opkg update") == 1
+
+
+def test_prepare_runtime_runs_remote_installer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    args = _parser().parse_args(["prepare-runtime"])
+    monkeypatch.setattr(
+        "nxldn_lab.tomodachi.openwrt._ssh",
+        lambda _args, script: calls.append(script),
+    )
+    assert prepare_runtime(args) == 0
+    assert calls == [_PREPARE_PUBLIC_HOST_RUNTIME]
 
 
 def test_public_host_upload_and_run_sequence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

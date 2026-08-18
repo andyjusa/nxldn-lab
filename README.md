@@ -112,8 +112,12 @@ After the patched upstream tree and RAM runtime are prepared on the router,
 start it through the cleanup-safe wrapper:
 
 ```sh
+uv run tomodachi-link prepare-runtime
 uv run tomodachi-link host --prod-keys /absolute/path/to/prod.keys
 ```
+
+Run `prepare-runtime` again after every router reboot; it installs OpenWrt
+packages to `/tmp` and does not consume persistent overlay space for Python.
 
 Press Enter to stop. `--duration 60` provides an unattended smoke test. The
 wrapper keeps the key in router RAM only, stops the conflicting normal AP,
