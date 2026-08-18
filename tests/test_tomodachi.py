@@ -133,6 +133,13 @@ def test_public_host_uses_upstream_and_cleans_sensitive_state() -> None:
     assert "NXLDN_PROD_KEYS" in _RUN_PUBLIC_HOST
 
 
+def test_upstream_retransmitted_auth_patch_reuses_connected_mac() -> None:
+    patch_path = Path(__file__).parents[1] / "patches" / "ldn-retransmitted-auth.patch"
+    patch = patch_path.read_text()
+    assert "if participant.connected and participant.mac_address == address:" in patch
+    assert "return participant" in patch
+
+
 def test_prepare_runtime_parser_defaults() -> None:
     args = _parser().parse_args(["prepare-runtime"])
     assert args.target == "root@192.168.8.1"

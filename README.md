@@ -99,7 +99,7 @@ Raw LDN hosting uses the public GPL-3.0 implementation
 locally rewritten protocol stack. Revision
 `06c92bdae510b995f8256049388c2109c9dfb5a8` was exercised on the GL-AR300M.
 The small patches under `patches/` only provide Python 3.10, OpenWrt/MIPS,
-ath9k, and Tomodachi configuration compatibility.
+ath9k, retransmitted-authentication, and Tomodachi configuration compatibility.
 
 The router successfully created the AP/TAP pair and transmitted 43 Tomodachi
 LDN ActionFrames over the air. A retail Switch join and CLTP transfer remain

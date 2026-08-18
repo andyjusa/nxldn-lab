@@ -51,17 +51,21 @@ test.
 ## Public host status
 
 Hosting is provided by public GPL-3.0 code from `sbjessee/LDN-TL-LTD`, tested
-at revision `06c92bdae510b995f8256049388c2109c9dfb5a8`. Apply the four patches
+at revision `06c92bdae510b995f8256049388c2109c9dfb5a8`. Apply the five patches
 under `patches/` before copying the upstream `ldn`, `netlink`, and
 `examples/host.py` files to the router USB storage. These patches do not
 replace the protocol implementation: they adapt Python syntax, Trio typing,
-the MIPS `TUNSETIFF` value, ath9k AP startup behavior, and router configuration.
+the MIPS `TUNSETIFF` value, ath9k AP startup behavior, retransmitted
+authentication requests, and router configuration.
 
 On the tested GL-AR300M, the public host completed AP/TAP creation and clean
 shutdown. A separate monitor capture observed 43 valid ActionFrames with local
 communication ID `010051f0207b2000`; `tomodachi-link inspect` reports all 43
-as Tomodachi frames. This proves RF advertisement, not yet a retail Switch
-association or CLTP transfer.
+as Tomodachi frames. A retail Switch then associated and authenticated, but
+retransmitted authentication requests exposed an upstream duplicate-participant
+bug before the CLTP handshake. The compatibility patch keeps registration
+idempotent for an already-connected MAC. CLTP transfer remains an end-to-end
+acceptance gate.
 
 The host must own the only ath9k PHY, so the normal `wlan0` AP is stopped while
 it runs. Administer the router over Ethernet and always restore Wi-Fi in an
