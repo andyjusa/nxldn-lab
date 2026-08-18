@@ -108,6 +108,17 @@ part of this repository; a Rust deliverable must integrate a verified public
 implementation instead. See [RUST_PORT.md](RUST_PORT.md) for that integration
 boundary and the public candidates already ruled out for raw-radio hosting.
 
+After the patched upstream tree and RAM runtime are prepared on the router,
+start it through the cleanup-safe wrapper:
+
+```sh
+uv run tomodachi-link host --prod-keys /absolute/path/to/prod.keys
+```
+
+Press Enter to stop. `--duration 60` provides an unattended smoke test. The
+wrapper keeps the key in router RAM only, stops the conflicting normal AP,
+runs upstream `examples/host.py`, then removes the key and restores Wi-Fi.
+
 ## License
 
 GPL-3.0-only. The PK8 cryptography implementation is adapted from GPL-licensed

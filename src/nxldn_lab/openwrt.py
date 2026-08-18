@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -229,16 +230,15 @@ def _duration(value: str) -> int:
     return duration
 
 
-def _ssh(args: argparse.Namespace, script: str, *script_args: object, stdout: object | None = None) -> None:
-    command = [
-        "ssh",
+def _connection_options(args: argparse.Namespace, *, scp: bool = False) -> list[str]:
+    options = [
         "-o",
         "BatchMode=yes",
         "-o",
         f"ConnectTimeout={args.connect_timeout}",
         "-o",
         "StrictHostKeyChecking=accept-new",
-        "-p",
+        "-P" if scp else "-p",
         str(args.port),
     ]
     identity = getattr(args, "identity", None)
@@ -246,9 +246,30 @@ def _ssh(args: argparse.Namespace, script: str, *script_args: object, stdout: ob
         identity = identity.expanduser().resolve()
         if not identity.is_file():
             raise RuntimeError(f"SSH identity file does not exist: {identity}")
-        command.extend(["-o", "IdentitiesOnly=yes", "-i", str(identity)])
+        options.extend(["-o", "IdentitiesOnly=yes", "-i", str(identity)])
+    return options
+
+
+def _ssh(args: argparse.Namespace, script: str, *script_args: object, stdout: object | None = None) -> None:
+    command = ["ssh", *_connection_options(args)]
     command.extend([args.target, "sh", "-s", "--", *(str(value) for value in script_args)])
     subprocess.run(command, input=script.encode(), stdout=stdout, check=True)
+
+
+def _ssh_interactive(args: argparse.Namespace, script: str, *script_args: object) -> None:
+    remote_command = "exec sh -c " + shlex.quote(script) + " --"
+    if script_args:
+        remote_command += " " + " ".join(shlex.quote(str(value)) for value in script_args)
+    command = ["ssh", *_connection_options(args), "-tt", args.target, remote_command]
+    subprocess.run(command, check=True)
+
+
+def _scp(args: argparse.Namespace, source: Path, remote_path: str) -> None:
+    resolved = source.expanduser().resolve()
+    if not resolved.is_file():
+        raise RuntimeError(f"local file does not exist: {resolved}")
+    command = ["scp", "-O", *_connection_options(args, scp=True), str(resolved), f"{args.target}:{remote_path}"]
+    subprocess.run(command, check=True)
 
 
 def doctor(args: argparse.Namespace) -> int:

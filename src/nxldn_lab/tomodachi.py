@@ -25,6 +25,86 @@ MAX_PARTICIPANTS = 2
 LDN_PASSWORD = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 CLTP_CHUNK_SIZE = 536
 MAX_CLTP_PAYLOAD = 64 * 1024 * 1024
+PUBLIC_HOST_ROOT = "/mnt/sda1/nxldn/LDN-TL-LTD"
+REMOTE_KEY_DIR = "/tmp/nxldn-secrets"
+REMOTE_KEY_UPLOAD = f"{REMOTE_KEY_DIR}/prod.keys.upload"
+REMOTE_KEY_PATH = f"{REMOTE_KEY_DIR}/prod.keys"
+
+
+_PREPARE_HOST_KEY = rf"""
+set -eu
+mkdir -p {REMOTE_KEY_DIR}
+chmod 0700 {REMOTE_KEY_DIR}
+rm -f {REMOTE_KEY_UPLOAD} {REMOTE_KEY_PATH}
+""".lstrip()
+
+
+_COMMIT_HOST_KEY = rf"""
+set -eu
+test -f {REMOTE_KEY_UPLOAD}
+chmod 0600 {REMOTE_KEY_UPLOAD}
+mv {REMOTE_KEY_UPLOAD} {REMOTE_KEY_PATH}
+""".lstrip()
+
+
+_RUN_PUBLIC_HOST = rf"""
+set -eu
+channel="$1"
+phy="$2"
+duration="$3"
+host_root={PUBLIC_HOST_ROOT!r}
+key_path={REMOTE_KEY_PATH!r}
+
+cleanup() {{
+    wifi up >/dev/null 2>&1 || true
+    rm -f {REMOTE_KEY_UPLOAD} "$key_path"
+    rmdir {REMOTE_KEY_DIR} 2>/dev/null || true
+}}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+test -r "$key_path" || {{ echo 'temporary prod.keys is missing' >&2; exit 1; }}
+test -f "$host_root/examples/host.py" || {{ echo 'public LDN host is missing from USB storage' >&2; exit 1; }}
+test -d "$host_root/ldn" || {{ echo 'public LDN package is missing from USB storage' >&2; exit 1; }}
+test -d "$host_root/netlink" || {{ echo 'public python-netlink package is missing from USB storage' >&2; exit 1; }}
+test -x /tmp/usr/bin/python3 || {{ echo 'RAM Python runtime is missing; reinstall it after the router reboot' >&2; exit 1; }}
+test -c /dev/net/tun || {{ echo '/dev/net/tun is unavailable' >&2; exit 1; }}
+
+wifi down >/dev/null 2>&1 || true
+waited=0
+while iw dev wlan0 info >/dev/null 2>&1; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 15 ]; then
+        echo 'wlan0 did not stop; refusing to start a competing AP' >&2
+        exit 1
+    fi
+    sleep 1
+done
+
+export PATH="/tmp/usr/bin:$PATH"
+export LD_LIBRARY_PATH="/tmp/usr/lib:/usr/lib:/lib"
+export PYTHONPATH="/tmp/usr/lib/python3.10/site-packages:/tmp/usr/lib/python3.10:$host_root"
+export NXLDN_PROD_KEYS="$key_path"
+export NXLDN_CHANNEL="$channel"
+export NXLDN_PHY="$phy"
+export NXLDN_MONITOR_PHY="$phy"
+cd "$host_root"
+
+if [ "$duration" -eq 0 ]; then
+    /tmp/usr/bin/python3 examples/host.py
+else
+    {{ sleep "$duration"; printf '\n'; }} | /tmp/usr/bin/python3 examples/host.py
+fi
+""".lstrip()
+
+
+def _host_duration(value: str) -> int:
+    duration = int(value)
+    if not 0 <= duration <= 3600:
+        raise argparse.ArgumentTypeError("duration must be between 0 and 3600 seconds")
+    return duration
 
 
 @dataclass(frozen=True)
@@ -221,6 +301,29 @@ def capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def host(args: argparse.Namespace) -> int:
+    prod_keys = args.prod_keys.expanduser().resolve()
+    load_prod_keys(prod_keys)
+    router_args = argparse.Namespace(
+        target=args.target,
+        port=args.port,
+        connect_timeout=args.connect_timeout,
+        identity=args.identity,
+    )
+    openwrt._ssh(router_args, _PREPARE_HOST_KEY)
+    try:
+        openwrt._scp(router_args, prod_keys, REMOTE_KEY_UPLOAD)
+        openwrt._ssh(router_args, _COMMIT_HOST_KEY)
+        openwrt._ssh_interactive(router_args, _RUN_PUBLIC_HOST, args.channel, args.phy, args.duration)
+    except BaseException:
+        try:
+            openwrt._ssh(router_args, f"rm -f {REMOTE_KEY_UPLOAD} {REMOTE_KEY_PATH}")
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        raise
+    return 0
+
+
 def cltp_pack(args: argparse.Namespace) -> int:
     source = args.input.expanduser().resolve()
     output = args.output.expanduser().resolve()
@@ -295,6 +398,22 @@ def _parser() -> argparse.ArgumentParser:
     capture_parser.add_argument("--duration", type=openwrt._duration, default=90)
     capture_parser.set_defaults(handler=capture)
 
+    host_parser = subparsers.add_parser("host", help="run the patched public LDN host on OpenWrt")
+    host_parser.add_argument("--prod-keys", type=Path, required=True)
+    host_parser.add_argument("--target", type=openwrt._target, default="root@192.168.8.1")
+    host_parser.add_argument("--port", type=openwrt._positive_int, default=22)
+    host_parser.add_argument("--connect-timeout", type=openwrt._positive_int, default=5)
+    host_parser.add_argument("--identity", type=Path, default=Path("private/router_id_ed25519"))
+    host_parser.add_argument("--phy", type=openwrt._checked_name, default="phy0")
+    host_parser.add_argument("--channel", type=openwrt._channel, default=DEFAULT_CHANNEL)
+    host_parser.add_argument(
+        "--duration",
+        type=_host_duration,
+        default=0,
+        help="stop automatically after N seconds; omit to stop with Enter",
+    )
+    host_parser.set_defaults(handler=host)
+
     pack_parser = subparsers.add_parser("cltp-pack", help="wrap an authorized payload in a CLTP SUPPLY stream")
     pack_parser.add_argument("input", type=Path)
     pack_parser.add_argument("output", type=Path)
@@ -304,12 +423,12 @@ def _parser() -> argparse.ArgumentParser:
     cltp_parser.add_argument("input", type=Path)
     cltp_parser.set_defaults(handler=cltp_inspect)
 
-    host_parser = subparsers.add_parser("host-fixture", help="build an encrypted Tomodachi host advertisement PCAP")
-    host_parser.add_argument("output", type=Path)
-    host_parser.add_argument("--prod-keys", type=Path, required=True)
-    host_parser.add_argument("--source-mac", default="94:83:c4:87:66:02")
-    host_parser.add_argument("--name", default="Codex")
-    host_parser.set_defaults(handler=host_fixture)
+    fixture_parser = subparsers.add_parser("host-fixture", help="build an encrypted Tomodachi host advertisement PCAP")
+    fixture_parser.add_argument("output", type=Path)
+    fixture_parser.add_argument("--prod-keys", type=Path, required=True)
+    fixture_parser.add_argument("--source-mac", default="94:83:c4:87:66:02")
+    fixture_parser.add_argument("--name", default="Codex")
+    fixture_parser.set_defaults(handler=host_fixture)
     return parser
 
 

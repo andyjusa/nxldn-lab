@@ -8,6 +8,7 @@ import pytest
 from nxldn_lab.openwrt import (
     _CAPTURE,
     _CONFIGURE,
+    _connection_options,
     _DOCTOR,
     _PREPARE,
     _RESTORE,
@@ -15,6 +16,7 @@ from nxldn_lab.openwrt import (
     _checked_name,
     _duration,
     _parser,
+    _scp,
     _target,
 )
 
@@ -39,6 +41,33 @@ def test_router_numeric_bounds() -> None:
         _channel("14")
     with pytest.raises(argparse.ArgumentTypeError):
         _duration("0")
+
+
+def test_scp_uses_uppercase_port_option() -> None:
+    args = argparse.Namespace(port=2222, connect_timeout=5, identity=None)
+    assert _connection_options(args)[-2:] == ["-p", "2222"]
+    assert _connection_options(args, scp=True)[-2:] == ["-P", "2222"]
+
+
+def test_scp_uses_legacy_protocol_for_dropbear_without_sftp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"secret")
+    observed: list[str] = []
+    args = argparse.Namespace(
+        target="root@192.168.8.1",
+        port=22,
+        connect_timeout=5,
+        identity=None,
+    )
+
+    def fake_run(command, **_kwargs):
+        observed.extend(command)
+
+    monkeypatch.setattr("nxldn_lab.openwrt.subprocess.run", fake_run)
+    _scp(args, source, "/tmp/upload")
+    assert observed[:2] == ["scp", "-O"]
 
 
 @pytest.mark.parametrize("value", ["root@192.168.8.1", "openwrt.local", "root@[fe80::1]"])

@@ -11,6 +11,12 @@ from nxldn_lab.tomodachi import (
     APPLICATION_VERSION,
     CLTP_CHUNK_SIZE,
     LOCAL_COMMUNICATION_ID,
+    REMOTE_KEY_PATH,
+    REMOTE_KEY_UPLOAD,
+    _COMMIT_HOST_KEY,
+    _PREPARE_HOST_KEY,
+    _RUN_PUBLIC_HOST,
+    _host_duration,
     CltpDecoder,
     CltpSupply,
     TomodachiProfile,
@@ -19,6 +25,7 @@ from nxldn_lab.tomodachi import (
     build_host_action,
     write_raw_80211_pcap,
     inspect_capture,
+    host,
 )
 from nxldn_lab.crypto import derive_ldn_advertise_key
 from nxldn_lab.cli import _payloads_from_pcap
@@ -85,6 +92,91 @@ def test_tomodachi_capture_parser_defaults() -> None:
 def test_tomodachi_capture_parser_rejects_ssh_option() -> None:
     with pytest.raises(SystemExit):
         _parser().parse_args(["capture", "x.pcap", "--target=-oProxyCommand=id"])
+
+
+def test_public_host_parser_defaults() -> None:
+    args = _parser().parse_args(["host", "--prod-keys", "private/prod.keys"])
+    assert args.target == "root@192.168.8.1"
+    assert args.identity == Path("private/router_id_ed25519")
+    assert args.phy == "phy0"
+    assert args.channel == 6
+    assert args.duration == 0
+
+
+def test_public_host_duration_bounds() -> None:
+    assert _host_duration("0") == 0
+    assert _host_duration("3600") == 3600
+    with pytest.raises(argparse.ArgumentTypeError):
+        _host_duration("3601")
+
+
+@pytest.mark.parametrize("script", [_PREPARE_HOST_KEY, _COMMIT_HOST_KEY, _RUN_PUBLIC_HOST])
+def test_public_host_remote_scripts_have_valid_posix_shell_syntax(script: str) -> None:
+    subprocess.run(["sh", "-n"], input=script.encode(), check=True)
+
+
+def test_public_host_uses_upstream_and_cleans_sensitive_state() -> None:
+    assert "install " not in _PREPARE_HOST_KEY
+    assert "mkdir -p" in _PREPARE_HOST_KEY
+    assert "chmod 0700" in _PREPARE_HOST_KEY
+    assert "examples/host.py" in _RUN_PUBLIC_HOST
+    assert "wifi down" in _RUN_PUBLIC_HOST
+    assert "wifi up" in _RUN_PUBLIC_HOST
+    assert f'rm -f {REMOTE_KEY_UPLOAD} "$key_path"' in _RUN_PUBLIC_HOST
+    assert "NXLDN_PROD_KEYS" in _RUN_PUBLIC_HOST
+
+
+def test_public_host_upload_and_run_sequence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prod_keys = tmp_path / "prod.keys"
+    calls: list[tuple[object, ...]] = []
+    args = _parser().parse_args(["host", "--prod-keys", str(prod_keys), "--duration", "5"])
+
+    monkeypatch.setattr("nxldn_lab.tomodachi.load_prod_keys", lambda path: calls.append(("validate", path)))
+    monkeypatch.setattr(
+        "nxldn_lab.tomodachi.openwrt._ssh",
+        lambda _args, script, *script_args: calls.append(("ssh", script, *script_args)),
+    )
+    monkeypatch.setattr(
+        "nxldn_lab.tomodachi.openwrt._scp",
+        lambda _args, source, destination: calls.append(("scp", source, destination)),
+    )
+    monkeypatch.setattr(
+        "nxldn_lab.tomodachi.openwrt._ssh_interactive",
+        lambda _args, script, *script_args: calls.append(("interactive", script, *script_args)),
+    )
+
+    assert host(args) == 0
+    assert calls == [
+        ("validate", prod_keys.resolve()),
+        ("ssh", _PREPARE_HOST_KEY),
+        ("scp", prod_keys.resolve(), REMOTE_KEY_UPLOAD),
+        ("ssh", _COMMIT_HOST_KEY),
+        ("interactive", _RUN_PUBLIC_HOST, 6, "phy0", 5),
+    ]
+
+
+def test_public_host_removes_uploaded_key_after_launch_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prod_keys = tmp_path / "prod.keys"
+    cleanup_scripts: list[str] = []
+    args = _parser().parse_args(["host", "--prod-keys", str(prod_keys)])
+
+    monkeypatch.setattr("nxldn_lab.tomodachi.load_prod_keys", lambda _path: {})
+    monkeypatch.setattr("nxldn_lab.tomodachi.openwrt._scp", lambda *_args: None)
+
+    def fake_ssh(_args, script, *_script_args):
+        cleanup_scripts.append(script)
+
+    monkeypatch.setattr("nxldn_lab.tomodachi.openwrt._ssh", fake_ssh)
+    monkeypatch.setattr(
+        "nxldn_lab.tomodachi.openwrt._ssh_interactive",
+        lambda *_args: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "ssh")),
+    )
+
+    with pytest.raises(subprocess.CalledProcessError):
+        host(args)
+    assert cleanup_scripts[-1] == f"rm -f {REMOTE_KEY_UPLOAD} {REMOTE_KEY_PATH}"
 
 
 def test_host_action_round_trip_with_derived_key(tmp_path: Path) -> None:

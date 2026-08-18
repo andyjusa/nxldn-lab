@@ -100,6 +100,11 @@ Ethernet administration and this lifecycle:
 5. Stop the host with Enter; confirm `ldn`, `ldn-mon`, and `ldn-tap` are gone
    and `wlan0` is back.
 
+`tomodachi-link host --prod-keys /absolute/path/to/prod.keys` automates this
+lifecycle. It uses legacy SCP mode because the tested Dropbear image has no
+SFTP server, but the SSH target and remote destination are validated/fixed.
+`--duration N` sends the stop input automatically for smoke testing.
+
 The OpenWrt 22.03 test runtime uses Python 3.10, Trio 0.22,
 `python-netlink` 0.0.15, PyCryptodome, and `kmod-tun`. Python packages installed
 to the `ram` opkg destination disappear after reboot; the USB source tree does
