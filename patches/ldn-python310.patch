@@ -1,0 +1,85 @@
+diff --git a/ldn/queue.py b/ldn/queue.py
+index 950bd4f..c5db0fd 100644
+--- a/ldn/queue.py
++++ b/ldn/queue.py
+@@ -2,11 +2,16 @@
+ """Provides a simple asynchronous memory queue."""
+ 
+ 
++from __future__ import annotations
++
++from typing import Generic, TypeVar
++
+ import math
+ import trio
+ 
++T = TypeVar("T")
+ 
+-class Queue[T]:
++class Queue(Generic[T]):
+     """
+     Implements a simple asynchronous memory queue.
+     """
+diff --git a/ldn/streams.py b/ldn/streams.py
+index e4e80dc..b357de4 100644
+--- a/ldn/streams.py
++++ b/ldn/streams.py
+@@ -3,12 +3,14 @@
+ 
+ from __future__ import annotations
+ 
+ from collections.abc import Callable, Iterable
++from typing import TypeVar
+ 
+ import struct
+ 
+ 
+ Float = float
++T = TypeVar("T")
+ 
+ 
+ class ParseError(Exception):
+@@ -172,7 +174,7 @@ class StreamOut:
+         """Writes a sequence of 16-bit unicode characters to the stream."""
+         self.repeat(data, self.wchar)
+     
+-    def repeat[T](self, list: Iterable[T], func: Callable[[T], None]) -> None:
++    def repeat(self, list: Iterable[T], func: Callable[[T], None]) -> None:
+         """
+         Invokes func on each element of list. This method can be used to write
+         a list of values of a specific type to the stream.
+@@ -359,7 +361,7 @@ class StreamIn:
+         """Reads num 16-bit unicode characters from the stream."""
+         return "".join(self.repeat(self.wchar, num))
+     
+-    def repeat[T](self, func: Callable[[], T], count: int) -> list[T]:
++    def repeat(self, func: Callable[[], T], count: int) -> list[T]:
+         """
+         Invokes func count times and aggregates the results. This method can be
+         used to read a list of values from the stream.
+diff --git a/ldn/__init__.py b/ldn/__init__.py
+index d85f213..33ba936 100644
+--- a/ldn/__init__.py
++++ b/ldn/__init__.py
+@@ -1251,7 +1251,7 @@ class TCPStreamEvent:
+     recv_stream: TCPStream   # incoming: their 49*** → our 5002; use to receive their upload + respond
+ 
+ 
+-type EventType = DisconnectEvent | JoinEvent | LeaveEvent | \
++EventType = DisconnectEvent | JoinEvent | LeaveEvent | \
+     ApplicationDataChanged | AcceptPolicyChanged | TCPStreamEvent
+ 
+ 
+diff --git a/ldn/wlan.py b/ldn/wlan.py
+index eaab726..79b987e 100644
+--- a/ldn/wlan.py
++++ b/ldn/wlan.py
+@@ -1101,7 +1101,7 @@ class CustomFrameEvent:
+     data: bytes
+ 
+ 
+-type EventType = AssociationEvent | DisassociationEvent | ActionFrameEvent | \
++EventType = AssociationEvent | DisassociationEvent | ActionFrameEvent | \
+     CustomFrameEvent
+ 
+ 

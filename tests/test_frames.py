@@ -80,8 +80,8 @@ def _fixture() -> tuple[bytes, bytes, bytes, bytes, bytes]:
 
     action[0x48:] = content
     action[0x28:0x48] = bytes(0x20)
-    action[0x28:0x48] = hashlib.sha256(action).digest()
-    action[0x48:] = aes_ctr_crypt(action_key, counter, content)
+    integrity = hashlib.sha256(action).digest()
+    action[0x28:] = aes_ctr_crypt(action_key, counter, integrity + content)
     payload = b"\x04\x00\x01\x01\0\0\0\0" + action
     return payload, action_key, action_kek, data_kek, bytes(content[0:0x10])
 

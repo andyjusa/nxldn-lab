@@ -30,3 +30,6 @@ work/
 dist/
 build/
 *.egg-info/
+
+# Discontinued local Rust rewrite; never publish it as the LDN implementation.
+/rust/

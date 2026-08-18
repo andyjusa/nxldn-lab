@@ -1,0 +1,35 @@
+diff --git a/ldn/wlan.py b/ldn/wlan.py
+--- a/ldn/wlan.py
++++ b/ldn/wlan.py
+@@ -19,6 +19,7 @@ from ldn import streams, util, queue
+ import fcntl
+ import netlink
+ import os
++import platform
+ import socket
+ import string
+ import struct
+@@ -34,7 +35,9 @@ logger = logging.getLogger(__name__)
+ SIOCGIFFLAGS = 0x8913
+ SIOCSIFFLAGS = 0x8914
+ 
+-TUNSETIFF = 0x400454CA
++# MIPS uses three ioctl direction bits and assigns 4 to _IOC_WRITE.
++TUNSETIFF = 0x800454CA if platform.machine().lower().startswith("mips") else \
++    0x400454CA
+ 
+ IFF_UP = 1
+ 
+@@ -1844,12 +1844,6 @@ class AccessPoint(Interface):
+ 
+         await self._wlan.request(nl80211.NL80211_CMD_START_AP, attrs)
+ 
+-        # Wait until the AP is ready
+-        while True:
+-            message = await self._wlan.receive()
+-            if message.type == nl80211.NL80211_CMD_START_AP:
+-                break
+-
+         if self._key is not None:
+             attrs = {
+                 nl80211.NL80211_ATTR_IFINDEX: self.index(),

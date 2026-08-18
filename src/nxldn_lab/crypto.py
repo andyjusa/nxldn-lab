@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 
 AES_BLOCK_SIZE = 16
+LDN_ADVERTISE_KEY_SOURCE = bytes.fromhex("191884743e24c77d87c69e4207d0c438")
 
 
 def sha256(data: bytes) -> bytes:
@@ -27,6 +29,41 @@ def derive_aes_key(kek: bytes, material: bytes) -> bytes:
     key_source = sha256(material)[:AES_BLOCK_SIZE]
     decryptor = Cipher(algorithms.AES(kek), modes.ECB()).decryptor()
     return decryptor.update(key_source) + decryptor.finalize()
+
+
+def load_prod_keys(path: Path) -> dict[str, bytes]:
+    keys: dict[str, bytes] = {}
+    for line_number, raw_line in enumerate(path.read_text().splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ValueError(f"invalid prod.keys line {line_number}")
+        name, raw_value = (part.strip() for part in line.split("=", 1))
+        try:
+            keys[name] = bytes.fromhex(raw_value)
+        except ValueError as exc:
+            raise ValueError(f"invalid hexadecimal key on line {line_number}") from exc
+    return keys
+
+
+def derive_ldn_advertise_key(keys: dict[str, bytes], network_id: bytes, *, protocol: int = 1) -> bytes:
+    master_name = {1: "master_key_00", 3: "master_key_12"}.get(protocol)
+    if master_name is None:
+        raise ValueError(f"unsupported LDN protocol version: {protocol}")
+    required = [master_name, "aes_kek_generation_source", "aes_key_generation_source"]
+    missing = [name for name in required if name not in keys]
+    if missing:
+        raise ValueError(f"prod.keys is missing: {', '.join(missing)}")
+
+    def decrypt(key: bytes, data: bytes) -> bytes:
+        decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+        return decryptor.update(data) + decryptor.finalize()
+
+    kek = decrypt(keys[master_name], keys["aes_kek_generation_source"])
+    kek = decrypt(kek, LDN_ADVERTISE_KEY_SOURCE)
+    kek = decrypt(kek, keys["aes_key_generation_source"])
+    return decrypt(kek, sha256(network_id)[:AES_BLOCK_SIZE])
 
 
 def aes_ctr_crypt(key: bytes, counter: bytes, data: bytes) -> bytes:

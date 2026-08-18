@@ -72,6 +72,42 @@ against Pokémon Sword 1.3.2 and may fail with other versions or room state.
 See [CLIENT_PROTOCOL.md](CLIENT_PROTOCOL.md) for runtime behavior and
 [PROTOCOL.md](PROTOCOL.md) for protocol notes.
 
+## OpenWrt radio endpoint
+
+An OpenWrt/mac80211 router can be prepared as a wired remote capture endpoint:
+
+```sh
+uv run nxldn-router doctor
+uv run nxldn-router capture private/sword-ldn.pcap --duration 90
+```
+
+See [OPENWRT.md](OPENWRT.md) before connecting or changing a router. The helper
+backs up wireless settings before configuration and does not flash firmware.
+
+The first raw-LDN hardware target is Tomodachi Life: Living the Dream:
+
+```sh
+uv run tomodachi-link capture private/tomodachi-first.pcap --duration 120
+```
+
+See [TOMODACHI.md](TOMODACHI.md) for the exact Switch and router test flow.
+
+## Public LDN host
+
+Raw LDN hosting uses the public GPL-3.0 implementation
+[sbjessee/LDN-TL-LTD](https://github.com/sbjessee/LDN-TL-LTD) rather than a
+locally rewritten protocol stack. Revision
+`06c92bdae510b995f8256049388c2109c9dfb5a8` was exercised on the GL-AR300M.
+The small patches under `patches/` only provide Python 3.10, OpenWrt/MIPS,
+ath9k, and Tomodachi configuration compatibility.
+
+The router successfully created the AP/TAP pair and transmitted 43 Tomodachi
+LDN ActionFrames over the air. A retail Switch join and CLTP transfer remain
+separate end-to-end acceptance gates. No custom Rust LDN implementation is
+part of this repository; a Rust deliverable must integrate a verified public
+implementation instead. See [RUST_PORT.md](RUST_PORT.md) for that integration
+boundary and the public candidates already ruled out for raw-radio hosting.
+
 ## License
 
 GPL-3.0-only. The PK8 cryptography implementation is adapted from GPL-licensed

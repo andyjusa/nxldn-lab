@@ -38,7 +38,7 @@ def _payloads_from_pcap(path: Path) -> list[tuple[int, str, bytes]]:
         "-r",
         str(path),
         "-Y",
-        "wlan.fcs.status == 2 && wlan.fixed.category_code == 127 && data.data",
+        "wlan.fixed.category_code == 127 && data.data",
         "-T",
         "fields",
         "-e",

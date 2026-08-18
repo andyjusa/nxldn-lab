@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+
+from .cli import _payloads_from_pcap
+from .crypto import aes_ctr_crypt, derive_ldn_advertise_key, load_prod_keys
+from .frames import parse_action_frame
+from . import openwrt
+
+
+LOCAL_COMMUNICATION_ID = 0x010051F0207B2000
+SCENE_ID = 1
+APPLICATION_VERSION = 2
+DEFAULT_CHANNEL = 6
+MAX_PARTICIPANTS = 2
+LDN_PASSWORD = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CLTP_CHUNK_SIZE = 536
+MAX_CLTP_PAYLOAD = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class TomodachiProfile:
+    local_communication_id: str = f"{LOCAL_COMMUNICATION_ID:016x}"
+    scene_id: int = SCENE_ID
+    application_version: int = APPLICATION_VERSION
+    default_channel: int = DEFAULT_CHANNEL
+    maximum_participants: int = MAX_PARTICIPANTS
+    ldn_password_ascii: str = LDN_PASSWORD.decode("ascii")
+    transport: str = "CLTP over the LDN IPv4/TCP transport"
+
+
+@dataclass(frozen=True)
+class CltpSupply:
+    payload: bytes
+
+
+class CltpDecoder:
+    """Incremental decoder for the null-terminated CLTP control framing."""
+
+    def __init__(self, *, max_payload: int = MAX_CLTP_PAYLOAD) -> None:
+        self._buffer = bytearray()
+        self._expected_payload: int | None = None
+        self._max_payload = max_payload
+
+    def feed(self, data: bytes) -> list[CltpSupply | str]:
+        self._buffer.extend(data)
+        messages: list[CltpSupply | str] = []
+        while True:
+            if self._expected_payload is not None:
+                needed = self._expected_payload + 1
+                if len(self._buffer) < needed:
+                    break
+                payload = bytes(self._buffer[: self._expected_payload])
+                terminator = self._buffer[self._expected_payload]
+                del self._buffer[:needed]
+                self._expected_payload = None
+                if terminator != 0:
+                    raise ValueError("CLTP payload is not null terminated")
+                messages.append(CltpSupply(payload))
+                continue
+
+            terminator = self._buffer.find(0)
+            if terminator < 0:
+                break
+            raw_control = bytes(self._buffer[:terminator])
+            del self._buffer[: terminator + 1]
+            try:
+                control = raw_control.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise ValueError("CLTP control message is not ASCII") from exc
+            if control in {"CLTP ACCEPT", "CLTP REJECT"}:
+                messages.append(control)
+                continue
+            prefix = "CLTP SUPPLY 0x"
+            if not control.startswith(prefix):
+                raise ValueError(f"unknown CLTP control message: {control!r}")
+            try:
+                encoded_size = int(control[len(prefix) :], 16)
+            except ValueError as exc:
+                raise ValueError("CLTP SUPPLY contains an invalid hexadecimal size") from exc
+            if encoded_size < 1:
+                raise ValueError("CLTP SUPPLY size must include its terminator")
+            payload_size = encoded_size - 1
+            if payload_size > self._max_payload:
+                raise ValueError(f"CLTP payload exceeds the {self._max_payload}-byte limit")
+            self._expected_payload = payload_size
+        return messages
+
+    def finish(self) -> None:
+        if self._expected_payload is not None or self._buffer:
+            raise ValueError("truncated CLTP stream")
+
+
+def encode_cltp_supply(payload: bytes) -> bytes:
+    if len(payload) > MAX_CLTP_PAYLOAD:
+        raise ValueError(f"CLTP payload exceeds the {MAX_CLTP_PAYLOAD}-byte limit")
+    return f"CLTP SUPPLY 0x{len(payload) + 1:x}\0".encode("ascii") + payload + b"\0"
+
+
+def build_host_action(
+    *,
+    keys: dict[str, bytes],
+    source_mac: bytes,
+    name: bytes,
+    ssid: bytes,
+    server_random: bytes,
+    nonce: bytes,
+    challenge: int,
+    network_number: int = 42,
+) -> bytes:
+    if len(source_mac) != 6 or len(ssid) != 16 or len(server_random) != 16 or len(nonce) != 4:
+        raise ValueError("invalid fixed-size host parameter")
+    if not 1 <= network_number <= 127:
+        raise ValueError("network number must be between 1 and 127")
+    if not 0 <= challenge <= 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("challenge must fit in an unsigned 64-bit integer")
+    if len(name) > 32:
+        raise ValueError("participant name is longer than 32 bytes")
+
+    network_id = struct.pack(">Q2xH4x16s", LOCAL_COMMUNICATION_ID, SCENE_ID, ssid)
+    plaintext = bytearray(0x500)
+    plaintext[0:16] = server_random
+    plaintext[0x10:0x12] = (1).to_bytes(2, "big")
+    plaintext[0x14:0x16] = ((2 << 10) | DEFAULT_CHANNEL).to_bytes(2, "big")
+    plaintext[0x16] = MAX_PARTICIPANTS
+    plaintext[0x17] = 1
+    node = 0x18
+    plaintext[node : node + 4] = socket.inet_aton(f"169.254.{network_number}.1")
+    plaintext[node + 4 : node + 10] = source_mac
+    plaintext[node + 0x0A] = 1
+    plaintext[node + 0x0B] = 1
+    plaintext[node + 0x0C : node + 0x0C + len(name)] = name
+    plaintext[node + 0x2C : node + 0x2E] = APPLICATION_VERSION.to_bytes(2, "big")
+    plaintext[-8:] = challenge.to_bytes(8, "big")
+
+    header = network_id + bytes([4, 2]) + len(plaintext).to_bytes(2, "big") + nonce
+    integrity = hashlib.sha256(header + bytes(32) + plaintext).digest()
+    key = derive_ldn_advertise_key(keys, network_id)
+    ciphertext = aes_ctr_crypt(key, nonce, integrity + plaintext)
+    action_payload = b"\x7f\x00\x22\xaa\x04\x00\x01\x01" + bytes(4) + header + ciphertext
+    wlan_header = b"\xd0\x00\x00\x00" + b"\xff" * 6 + source_mac + b"\xff" * 6 + bytes(2)
+    return wlan_header + action_payload
+
+
+def write_raw_80211_pcap(path: Path, packet: bytes) -> None:
+    global_header = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 105)
+    packet_header = struct.pack("<IIII", 0, 0, len(packet), len(packet))
+    path.write_bytes(global_header + packet_header + packet)
+
+
+def inspect_capture(path: Path) -> dict[str, object]:
+    matches: dict[tuple[str, str], dict[str, object]] = {}
+    all_ldn = 0
+    for frame_number, transmitter, payload in _payloads_from_pcap(path):
+        all_ldn += 1
+        frame = parse_action_frame(payload)
+        if frame.local_communication_id != f"{LOCAL_COMMUNICATION_ID:016x}":
+            continue
+        key = (transmitter, frame.session_id)
+        entry = matches.setdefault(
+            key,
+            {
+                "transmitter": transmitter,
+                "session_id": frame.session_id,
+                "scene_id": int(frame.scene_id, 16),
+                "first_frame": frame_number,
+                "packet_count": 0,
+            },
+        )
+        entry["packet_count"] = int(entry["packet_count"]) + 1
+    networks = list(matches.values())
+    return {
+        "capture": str(path),
+        "profile": asdict(TomodachiProfile()),
+        "valid_ldn_action_frames": all_ldn,
+        "tomodachi_action_frames": sum(int(item["packet_count"]) for item in networks),
+        "tomodachi_networks": networks,
+        "detected": bool(networks),
+    }
+
+
+def print_profile(_args: argparse.Namespace) -> int:
+    print(json.dumps(asdict(TomodachiProfile()), indent=2))
+    return 0
+
+
+def inspect(args: argparse.Namespace) -> int:
+    result = inspect_capture(args.capture.expanduser().resolve())
+    print(json.dumps(result, indent=2))
+    return 0 if result["detected"] else 2
+
+
+def capture(args: argparse.Namespace) -> int:
+    router_args = argparse.Namespace(
+        target=args.target,
+        port=args.port,
+        connect_timeout=args.connect_timeout,
+        identity=args.identity,
+        phy=args.phy,
+        output=args.output,
+        channel=args.channel,
+        duration=args.duration,
+        interface=args.interface,
+        hop=args.hop,
+    )
+    openwrt.capture(router_args)
+    result = inspect_capture(args.output.expanduser().resolve())
+    print(json.dumps(result, indent=2))
+    if not result["detected"]:
+        print("No Tomodachi LDN ActionFrame was detected; the capture was retained.", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cltp_pack(args: argparse.Namespace) -> int:
+    source = args.input.expanduser().resolve()
+    output = args.output.expanduser().resolve()
+    if output.exists():
+        raise RuntimeError(f"refusing to overwrite {output}")
+    payload = source.read_bytes()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(encode_cltp_supply(payload))
+    print(json.dumps({"input": str(source), "output": str(output), "payload_size": len(payload)}, indent=2))
+    return 0
+
+
+def cltp_inspect(args: argparse.Namespace) -> int:
+    source = args.input.expanduser().resolve()
+    decoder = CltpDecoder()
+    messages = decoder.feed(source.read_bytes())
+    decoder.finish()
+    result = []
+    for message in messages:
+        if isinstance(message, str):
+            result.append({"control": message})
+        else:
+            result.append({"type": "CLTP SUPPLY", "payload_size": len(message.payload)})
+    print(json.dumps({"input": str(source), "messages": result}, indent=2))
+    return 0
+
+
+def host_fixture(args: argparse.Namespace) -> int:
+    output = args.output.expanduser().resolve()
+    if output.exists():
+        raise RuntimeError(f"refusing to overwrite {output}")
+    keys = load_prod_keys(args.prod_keys.expanduser().resolve())
+    packet = build_host_action(
+        keys=keys,
+        source_mac=bytes.fromhex(args.source_mac.replace(":", "")),
+        name=args.name.encode("utf-8"),
+        ssid=secrets.token_bytes(16),
+        server_random=secrets.token_bytes(16),
+        nonce=secrets.token_bytes(4),
+        challenge=secrets.randbits(64),
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_raw_80211_pcap(output, packet)
+    print(json.dumps({"output": str(output), "source_mac": args.source_mac, "name": args.name}))
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tomodachi-link",
+        description="Tomodachi Life: Living the Dream LDN capture and CLTP test tools",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    profile_parser = subparsers.add_parser("profile", help="print the researched LDN profile")
+    profile_parser.set_defaults(handler=print_profile)
+
+    inspect_parser = subparsers.add_parser("inspect", help="detect Tomodachi LDN ActionFrames in a capture")
+    inspect_parser.add_argument("capture", type=Path)
+    inspect_parser.set_defaults(handler=inspect)
+
+    capture_parser = subparsers.add_parser("capture", help="capture from OpenWrt and immediately detect the game")
+    capture_parser.add_argument("output", type=Path)
+    capture_parser.add_argument("--target", type=openwrt._target, default="root@192.168.8.1")
+    capture_parser.add_argument("--port", type=openwrt._positive_int, default=22)
+    capture_parser.add_argument("--connect-timeout", type=openwrt._positive_int, default=5)
+    capture_parser.add_argument("--identity", type=Path, default=Path("private/router_id_ed25519"))
+    capture_parser.add_argument("--phy", type=openwrt._checked_name, default="phy0")
+    capture_parser.add_argument("--interface", type=openwrt._checked_name, default="mon0")
+    capture_parser.add_argument("--channel", type=openwrt._channel, default=DEFAULT_CHANNEL)
+    capture_parser.add_argument("--hop", action="store_true", help="scan all 2.4 GHz channels during discovery")
+    capture_parser.add_argument("--duration", type=openwrt._duration, default=90)
+    capture_parser.set_defaults(handler=capture)
+
+    pack_parser = subparsers.add_parser("cltp-pack", help="wrap an authorized payload in a CLTP SUPPLY stream")
+    pack_parser.add_argument("input", type=Path)
+    pack_parser.add_argument("output", type=Path)
+    pack_parser.set_defaults(handler=cltp_pack)
+
+    cltp_parser = subparsers.add_parser("cltp-inspect", help="validate CLTP control and payload framing")
+    cltp_parser.add_argument("input", type=Path)
+    cltp_parser.set_defaults(handler=cltp_inspect)
+
+    host_parser = subparsers.add_parser("host-fixture", help="build an encrypted Tomodachi host advertisement PCAP")
+    host_parser.add_argument("output", type=Path)
+    host_parser.add_argument("--prod-keys", type=Path, required=True)
+    host_parser.add_argument("--source-mac", default="94:83:c4:87:66:02")
+    host_parser.add_argument("--name", default="Codex")
+    host_parser.set_defaults(handler=host_fixture)
+    return parser
+
+
+def main() -> None:
+    parser = _parser()
+    args = parser.parse_args()
+    try:
+        raise SystemExit(args.handler(args))
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+if __name__ == "__main__":
+    main()

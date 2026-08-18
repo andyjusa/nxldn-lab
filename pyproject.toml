@@ -16,6 +16,8 @@ Issues = "https://github.com/andyjusa/nxldn-lab/issues"
 [project.scripts]
 nxldn = "nxldn_lab.cli:main"
 sword-link = "nxldn_lab.sword_client:main"
+nxldn-router = "nxldn_lab.openwrt:main"
+tomodachi-link = "nxldn_lab.tomodachi:main"
 
 [build-system]
 requires = ["hatchling"]

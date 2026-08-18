@@ -64,16 +64,17 @@ class ActionFrame:
         if (action_kek is None) == (action_key is None):
             raise ValueError("provide exactly one of action_kek or action_key")
         key = action_key if action_key is not None else derive_aes_key(action_kek, self.raw_network_id)
-        plaintext = aes_ctr_crypt(key, bytes.fromhex(self.counter), self.encrypted_content)
-        self._verify_integrity(plaintext)
+        decrypted = aes_ctr_crypt(key, bytes.fromhex(self.counter), self.encrypted_content)
+        expected_integrity = decrypted[:32]
+        plaintext = decrypted[32:]
+        self._verify_integrity(plaintext, expected_integrity)
         return parse_network_info(plaintext)
 
-    def _verify_integrity(self, plaintext: bytes) -> None:
+    def _verify_integrity(self, plaintext: bytes, expected: bytes) -> None:
         rebuilt = bytearray(self.raw_action_data)
         rebuilt[0x28:0x48] = bytes(0x20)
         rebuilt[0x48 : 0x48 + len(plaintext)] = plaintext
         actual = hashlib.sha256(rebuilt[: 0x48 + self.content_size]).digest()
-        expected = bytes.fromhex(self.integrity)
         if actual != expected:
             raise ValueError("ActionFrame SHA-256 mismatch: wrong key or damaged frame")
 
@@ -98,7 +99,7 @@ def parse_action_frame(payload: bytes) -> ActionFrame:
         content_size=content_size,
         counter=action[0x24:0x28].hex(),
         integrity=action[0x28:0x48].hex(),
-        encrypted_content=action[0x48 : 0x48 + content_size],
+        encrypted_content=action[0x28 : 0x48 + content_size],
         raw_network_id=action[0:0x20],
         raw_action_data=action[: 0x48 + content_size],
     )
